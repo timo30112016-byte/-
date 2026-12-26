@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#10251d">
+<title>MONKE TAG WEB</title>
+<style>
+  *{box-sizing:border-box} html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#10251d;color:#fff;font-family:system-ui,-apple-system,Segoe UI,sans-serif}
+  #game{position:fixed;inset:0} canvas{display:block}
+  #hud{position:fixed;inset:0;pointer-events:none}
+  .top{position:absolute;top:env(safe-area-inset-top,10px);left:12px;right:12px;display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+  .pill{background:#07150fcc;border:1px solid #ffffff25;border-radius:14px;padding:9px 12px;backdrop-filter:blur(8px);font-size:13px}
+  #status{max-width:65%;line-height:1.35}
+  #speed{font-weight:800;font-variant-numeric:tabular-nums}
+  #bottom{position:absolute;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 12px);display:flex;justify-content:center}
+  #hint{background:#07150fcc;border:1px solid #ffffff25;border-radius:14px;padding:10px 14px;text-align:center;font-size:12px;max-width:520px;line-height:1.4}
+  #setup{position:fixed;inset:0;background:linear-gradient(145deg,#10251d,#1e4934 65%,#10251d);display:flex;align-items:center;justify-content:center;padding:22px;z-index:5}
+  .panel{width:min(100%,440px);background:#081710ed;border:1px solid #ffffff25;border-radius:24px;padding:24px;box-shadow:0 20px 70px #0008}
+  h1{font-size:30px;letter-spacing:1px;margin:0 0 6px} .sub{color:#c4d9c9;margin:0 0 18px;font-size:14px}
+  button{border:0;border-radius:14px;padding:14px 18px;background:#a6f06a;color:#142313;font-weight:900;font-size:16px;width:100%;cursor:pointer}
+  button:disabled{opacity:.55}
+  .small{font-size:12px;color:#b5c9bb;line-height:1.45;margin-top:14px}
+  #cam{position:fixed;right:10px;bottom:78px;width:112px;height:84px;object-fit:cover;transform:scaleX(-1);border-radius:12px;border:1px solid #ffffff55;opacity:.65;display:none;z-index:2}
+  #error{color:#ffb6a8;font-size:13px;margin-top:12px;min-height:18px}
+  .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#ffb34e;margin-right:6px}
+</style>
+</head>
+<body>
+<div id="game"></div>
+<video id="cam" playsinline muted></video>
+<div id="hud">
+ <div class="top">
+  <div class="pill" id="status"><span class="dot"></span>Камера ещё не включена</div>
+  <div class="pill">СКОРОСТЬ <span id="speed">0</span></div>
+ </div>
+ <div id="bottom"><div id="hint">Покажи обе ладони камере. Двигай руками назад, будто отталкиваешься от пола, чтобы двигаться вперёд.</div></div>
+</div>
+<div id="setup">
+ <div class="panel">
+  <h1>🦍 MONKE TAG</h1>
+  <p class="sub">Браузерный прототип · управление настоящими руками</p>
+  <p style="font-size:14px;line-height:1.5">Поставь телефон перед собой так, чтобы фронтальная камера видела обе руки. Разреши доступ к камере.</p>
+  <button id="start">ВКЛЮЧИТЬ КАМЕРУ И ИГРАТЬ</button>
+  <div id="error"></div>
+  <div class="small">Нужен современный браузер и подключение к интернету для загрузки распознавания рук. Камера работает только после твоего разрешения. Видео обрабатывается в браузере и не отправляется на сервер.</div>
+ </div>
+</div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+import { FilesetResolver, HandLandmarker } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+
+const root=document.querySelector('#game'), video=document.querySelector('#cam');
+const statusEl=document.querySelector('#status'), speedEl=document.querySelector('#speed');
+const setup=document.querySelector('#setup'), startBtn=document.querySelector('#start'), errorEl=document.querySelector('#error');
+let handLandmarker, lastVideoTime=-1, prevHands={}, speed=0, started=false;
+const scene=new THREE.Scene(); scene.background=new THREE.Color(0x9bd5dc); scene.fog=new THREE.Fog(0x9bd5dc,18,65);
+const camera=new THREE.PerspectiveCamera(72,innerWidth/innerHeight,.1,120);
+camera.position.set(0,2.1,7); camera.lookAt(0,1.3,0);
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.7)); renderer.setSize(innerWidth,innerHeight);
+renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap; root.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xdff8ff,0x34502a,2));
+const sun=new THREE.DirectionalLight(0xfff1d2,2.1); sun.position.set(-7,12,8); sun.castShadow=true; scene.add(sun);
+const mat=(c,r=.85)=>new THREE.MeshStandardMaterial({color:c,roughness:r});
+const ground=new THREE.Mesh(new THREE.CircleGeometry(48,64),mat(0x4c8b45)); ground.rotation.x=-Math.PI/2; ground.position.y=-.12; ground.receiveShadow=true; scene.add(ground);
+const path=new THREE.Mesh(new THREE.CircleGeometry(5,48),mat(0x9c895c)); path.rotation.x=-Math.PI/2; path.scale.set(1,1,.75); path.position.set(0,-.105,-8); scene.add(path);
+function tree(x,z,s=1){
+ const trunk=new THREE.Mesh(new THREE.CylinderGeometry(.28*s,.42*s,3.2*s,8),mat(0x68452b)); trunk.position.set(x,1.5*s,z); trunk.castShadow=true; scene.add(trunk);
+ for(let i=0;i<3;i++){const crown=new THREE.Mesh(new THREE.IcosahedronGeometry((1.45-i*.13)*s,1),mat(i===1?0x287a42:0x358c4c)); crown.position.set(x+(i-1)*.35*s,3.2*s+i*.48*s,z); crown.castShadow=true; scene.add(crown);}
+}
+for(let i=0;i<34;i++){let a=i/34*Math.PI*2,r=12+Math.random()*18;tree(Math.cos(a)*r,Math.sin(a)*r-8,.75+Math.random()*.7)}
+for(let i=0;i<10;i++)tree((Math.random()-.5)*17,-12-Math.random()*23,.7+Math.random()*.6);
+const rockMat=mat(0x78877c);
+for(let i=0;i<15;i++){const rock=new THREE.Mesh(new THREE.DodecahedronGeometry(.45+Math.random()*.8,0),rockMat);rock.position.set((Math.random()-.5)*18,.15,-4-Math.random()*28);rock.scale.y=.6;rock.castShadow=true;scene.add(rock)}
+// First-person avatar: two visible cartoon forearms/hands.
+const armMat=mat(0x8c5938), handMat=mat(0x9f6946);
+function makeHand(x){const g=new THREE.Group();const arm=new THREE.Mesh(new THREE.CylinderGeometry(.16,.22,.85,10),armMat);arm.rotation.z=Math.PI/2;arm.position.x=x<0?.36:-.36;g.add(arm);const palm=new THREE.Mesh(new THREE.SphereGeometry(.25,14,12),handMat);palm.scale.set(1.15,.72,1);palm.position.x=x<0?-.12:.12;g.add(palm);for(let i=0;i<4;i++){const f=new THREE.Mesh(new THREE.CapsuleGeometry(.055,.18,3,6),handMat);f.position.set((x<0?-.24:.24)+(i-1.5)*.09,-.09,.12);f.rotation.z=(i-1.5)*-.16;g.add(f)}g.position.set(x,-.15,-.9);camera.add(g);return g}
+const leftHand=makeHand(-.75),rightHand=makeHand(.75);scene.add(camera);
+const player={x:0,z:0,y:0,vx:0,vz:0};
+const clock=new THREE.Clock();
+function setStatus(text,ok=false){statusEl.innerHTML=(ok?'🟢 ':'<span class="dot"></span>')+text}
+function handPos(lm){return {x:(.5-lm[9].x)*2.8,y:(.5-lm[9].y)*2.1,z:lm[9].z}}
+function processHands(result,now){
+ const found=result.landmarks||[]; const labels=result.handedness||[]; let seen=0;
+ for(let i=0;i<found.length;i++){
+  const label=labels[i]?.[0]?.categoryName||('hand'+i);
+  const p=handPos(found[i]); seen++;
+  const old=prevHands[label]; let vx=0,vy=0;
+  if(old){const dt=Math.max(.016,(now-old.t)/1000);vx=(p.x-old.x)/dt;vy=(p.y-old.y)/dt;}
+  prevHands[label]={...p,vx,vy,t:now};
+  const obj=label.toLowerCase().includes('left')?leftHand:rightHand;
+  obj.position.x=(label.toLowerCase().includes('left')?-1:1)*(.35+Math.max(-.55,Math.min(.55,p.x*.35)));
+  obj.position.y=-.12+Math.max(-.5,Math.min(.65,p.y*.45));
+  obj.position.z=-.85+Math.max(-.35,Math.min(.35,p.z*1.1));
+  obj.rotation.z=Math.max(-.7,Math.min(.7,-vx*.08));
+  // A quick downward/backward hand stroke gives a small forward impulse.
+  if(old && vy>1.15){player.vz-=Math.min(3.2,vy*.16);player.vx+=Math.max(-.8,Math.min(.8,vx*.035));}
+ }
+ if(seen>=2)setStatus('Обе руки найдены — двигай ими!',true);
+ else if(seen===1)setStatus('Вижу одну руку — покажи вторую');
+ else setStatus('Ищу руки…');
+}
+async function start(){
+ startBtn.disabled=true;errorEl.textContent='Загружаю распознавание рук…';
+ try{
+  const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480}},audio:false});
+  video.srcObject=stream;await video.play();video.style.display='block';
+  const vision=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+  handLandmarker=await HandLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:'GPU'},runningMode:'VIDEO',numHands:2});
+  started=true;setup.style.display='none';setStatus('Камера включена — покажи руки');errorEl.textContent='';
+ }catch(e){console.error(e);errorEl.textContent='Не получилось запустить камеру или распознавание. Открой страницу по HTTPS, разреши камеру и попробуй снова.';startBtn.disabled=false;}
+}
+startBtn.addEventListener('click',start);
+function animate(){
+ requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.04);
+ if(started&&handLandmarker&&video.readyState>=2&&video.currentTime!==lastVideoTime){
+  lastVideoTime=video.currentTime;
+  try{processHands(handLandmarker.detectForVideo(video,performance.now()),performance.now())}catch(e){}
+ }
+ // Light momentum-based movement.
+ player.vz*=Math.pow(.12,dt);player.vx*=Math.pow(.08,dt);
+ player.z+=player.vz*dt;player.x+=player.vx*dt;
+ player.x=Math.max(-7,Math.min(7,player.x));player.z=Math.max(-18,Math.min(7,player.z));
+ camera.position.x+=(player.x-camera.position.x)*Math.min(1,dt*4);
+ camera.position.z+=(7+player.z-camera.position.z)*Math.min(1,dt*4);
+ camera.position.y=2.1+Math.sin(performance.now()*.003)*.035;
+ camera.lookAt(camera.position.x,1.35,camera.position.z-7);
+ speedEl.textContent=Math.round(Math.sqrt(player.vx*player.vx+player.vz*player.vz)*12);
+ renderer.render(scene,camera);
+}
+animate();
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+</script>
+</body></html>
